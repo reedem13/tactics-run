@@ -47,6 +47,10 @@ function loadModel(spec) {
           const k = size.y > 0 ? spec.height / size.y : 1;
           const wrap = new THREE.Group();
           wrap.name = 'model';
+          // The mesh's face looks down -Z, but unit anchors face +Z (the facing
+          // notch), so turn the model half a revolution about Y. Geometry and
+          // textures are untouched.
+          wrap.rotation.y = Math.PI;
           root.scale.multiplyScalar(k);
           root.position.y -= box.min.y * k;
           wrap.add(root);
@@ -74,7 +78,7 @@ export function createScene(canvas) {
 
   const scene = new THREE.Scene();
   scene.name = 'world';
-  const camera = new THREE.OrthographicCamera(-8, 8, 8, -8, 0.1, 90);
+  const camera = new THREE.OrthographicCamera(-8, 8, 8, -8, 0.1, 160);
   scene.add(new THREE.HemisphereLight(0xf6f0e4, 0x2c261f, 1.2));
   const sun = new THREE.DirectionalLight(0xfff3d8, 1.05);
   sun.position.set(7, 14, 5);
@@ -103,8 +107,24 @@ export function createScene(canvas) {
   ring.name = 'fx/select';
   fxGroup.add(ring);
 
+  // Camera model: orthographic, looking at a pan target on the ground from a
+  // yaw / elevation pair. Elevation is clamped so the underside of the map can
+  // never come into view and the view never goes near horizontal.
+  const DEG = Math.PI / 180;
+  const ELEV_DEFAULT = 50 * DEG;
+  const ELEV_MIN = 30 * DEG; // flattest allowed
+  const ELEV_MAX = 62 * DEG; // most top-down allowed
+  const ZOOM_MIN = 0.2; // fraction of the whole-map framing (5x closer)
+  const ZOOM_MAX = 1.6;
+  const CAM_DIST = 30;
+  const LOOK_Y = 0.45;
+
   let yaw = Math.PI / 4;
+  let elev = ELEV_DEFAULT;
   let zoom = 1;
+  let tx = 0;
+  let tz = 0;
+  let basePad = 10;
   let width = 5;
   let depth = 5;
   let mode = 'empty';
@@ -120,24 +140,46 @@ export function createScene(canvas) {
     camera.updateProjectionMatrix();
   }
 
+  function placeCamera(x, z) {
+    camera.position.set(
+      x + Math.sin(yaw) * Math.cos(elev) * CAM_DIST,
+      LOOK_Y + Math.sin(elev) * CAM_DIST,
+      z + Math.cos(yaw) * Math.cos(elev) * CAM_DIST,
+    );
+    camera.lookAt(x, LOOK_Y, z);
+    camera.updateMatrixWorld(true);
+  }
+
+  function clampTarget() {
+    // Keep the pan target inside the map. Zoomed out it can roam the whole
+    // board; zoomed in the same range applies, so the map is never lost.
+    tx = Math.min(width - 0.5, Math.max(-0.5, tx));
+    tz = Math.min(depth - 0.5, Math.max(-0.5, tz));
+  }
+
+  function resetView() {
+    yaw = Math.PI / 4;
+    elev = ELEV_DEFAULT;
+    zoom = 1;
+    tx = (width - 1) / 2;
+    tz = (depth - 1) / 2;
+    fit();
+  }
+
   function fit() {
     const cx = (width - 1) / 2;
     const cz = (depth - 1) / 2;
-    const elev = 50 * Math.PI / 180;
-    const dist = 18;
-    camera.position.set(
-      cx + Math.sin(yaw) * Math.cos(elev) * dist,
-      1.2 + Math.sin(elev) * dist,
-      cz + Math.cos(yaw) * Math.cos(elev) * dist,
-    );
-    camera.lookAt(cx, 0.45, cz);
+    zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+    elev = Math.min(ELEV_MAX, Math.max(ELEV_MIN, elev));
+    // Whole-map framing from a map-centred camera, so zoom 1 always shows the board.
+    placeCamera(cx, cz);
     const corners = [
       [0, 1.4, 0],
       [width - 1, 1.4, 0],
       [0, 1.4, depth - 1],
       [width - 1, 1.4, depth - 1],
     ].map(([x, y, z]) => new THREE.Vector3(x, y, z));
-    let pad = Math.max(width, depth) * 0.9 * zoom;
+    let pad = Math.max(width, depth) * 0.9;
     for (let i = 0; i < 6; i++) {
       applyFrustum(pad);
       let maxN = 0;
@@ -148,7 +190,30 @@ export function createScene(canvas) {
       if (maxN < 0.78) break;
       pad *= Math.max(1.05, maxN / 0.72);
     }
-    applyFrustum(pad);
+    basePad = pad;
+    clampTarget();
+    placeCamera(tx, tz);
+    applyFrustum(basePad * zoom);
+  }
+
+  // Screen-plane helpers. 'right' and 'fwd' are the camera's ground directions.
+  function groundBasis() {
+    return {
+      right: new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)),
+      fwd: new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)),
+    };
+  }
+
+  // Move the pan target by (sx right, sy up) measured in screen-world units.
+  function panScreen(sx, sy) {
+    const { right, fwd } = groundBasis();
+    tx += right.x * sx + (fwd.x / Math.sin(elev)) * sy;
+    tz += right.z * sx + (fwd.z / Math.sin(elev)) * sy;
+    fit();
+  }
+
+  function worldPerPixel() {
+    return (camera.top - camera.bottom) / Math.max(1, canvas.clientHeight || 1);
   }
 
   function resize() {
@@ -314,9 +379,7 @@ export function createScene(canvas) {
       anchor.rotation.y = FACE_YAW[unit.facing] || 0;
       anchor.userData.placed = true;
     }
-    yaw = Math.PI / 4;
-    zoom = 1;
-    fit();
+    resetView();
   }
 
   function topAt(x, z) {
@@ -331,8 +394,7 @@ export function createScene(canvas) {
       clearGroups();
       width = battle.width;
       depth = battle.depth;
-      yaw = Math.PI / 4;
-      zoom = 1;
+      resetView();
       addGround((width - 1) / 2, (depth - 1) / 2, width + 6, depth + 6);
       for (const tile of battle.tiles) buildTile(tile);
       fit();
@@ -533,13 +595,77 @@ export function createScene(canvas) {
     anchorOf(id) {
       return unitMeshes.get(id) || null;
     },
-    rotate() {
-      yaw += Math.PI / 2;
+    // Camera controls. Only active in a battle so the lobby diorama keeps its slow sway.
+    rotate(dir = 1) {
+      if (mode !== 'battle') return;
+      yaw += (Math.PI / 2) * dir;
+      fit();
+    },
+    rotateBy(radians) {
+      if (mode !== 'battle') return;
+      yaw += radians;
+      fit();
+    },
+    tiltBy(radians) {
+      if (mode !== 'battle') return;
+      elev += radians;
       fit();
     },
     zoomBy(factor) {
-      zoom = Math.min(1.55, Math.max(0.72, zoom * factor));
+      if (mode !== 'battle') return;
+      zoom *= factor;
       fit();
+    },
+    // Zoom keeping the ground point under (clientX, clientY) fixed.
+    zoomAt(factor, clientX, clientY) {
+      if (mode !== 'battle') return;
+      const rect = canvas.getBoundingClientRect();
+      const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+      const before = camera.top - camera.bottom;
+      const aspect = (camera.right - camera.left) / before;
+      const oldZoom = zoom;
+      zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * factor));
+      if (zoom === oldZoom) return;
+      const after = before * (zoom / oldZoom);
+      const sx = (nx * aspect * (before - after)) / 2;
+      const sy = (ny * (before - after)) / 2;
+      const { right, fwd } = groundBasis();
+      tx += right.x * sx + (fwd.x / Math.sin(elev)) * sy;
+      tz += right.z * sx + (fwd.z / Math.sin(elev)) * sy;
+      fit();
+    },
+    // Drag the map: pixel deltas, content follows the pointer.
+    panBy(dxPx, dyPx) {
+      if (mode !== 'battle') return;
+      const k = worldPerPixel();
+      panScreen(-dxPx * k, dyPx * k);
+    },
+    // Keyboard pan in fractions of the visible height.
+    panView(right, up) {
+      if (mode !== 'battle') return;
+      const span = camera.top - camera.bottom;
+      panScreen(right * span, up * span);
+    },
+    resetView() {
+      if (mode !== 'battle') return;
+      resetView();
+    },
+    // Centre the camera on a tile.
+    focus(x, z) {
+      if (mode !== 'battle') return;
+      tx = x;
+      tz = z;
+      fit();
+    },
+    get camera() {
+      return camera;
+    },
+    get view() {
+      return {
+        yaw, elevDeg: elev / DEG, zoom, target: [tx, tz],
+        limits: { elevMinDeg: ELEV_MIN / DEG, elevMaxDeg: ELEV_MAX / DEG, zoomMin: ZOOM_MIN, zoomMax: ZOOM_MAX },
+      };
     },
     get scene() {
       return scene;

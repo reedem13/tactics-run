@@ -84,7 +84,7 @@ h1 { font-size: 40px; line-height: 0.95; }
 .spread { align-items: center; justify-content: space-between; }
 .hidden { display: none !important; }
 
-#stage { position: fixed; inset: 0; z-index: 0; }
+#stage { position: fixed; inset: 0; z-index: 0; touch-action: none; }
 #view { width: 100%; height: 100%; display: block; touch-action: none; }
 body[data-mode="battle"],
 body[data-mode="battle"] #stage,
@@ -208,8 +208,8 @@ body[data-mode="battle"] #view { touch-action: none; overscroll-behavior: none; 
 .abilities button b { font-size: 13px; line-height: 1.15; text-align: left; }
 .abilities button.on { border-color: var(--accent); background: #3a2c16; }
 .abilities button small { color: var(--mana); font-size: 11px; }
-.tool-row { display: flex; gap: 6px; margin-top: 8px; }
-.tool-row button { flex: 1; min-height: 42px; padding: 6px; }
+.tool-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tool-row button { flex: 1 1 22%; min-height: 42px; padding: 6px; }
 .end { width: 100%; margin-top: 8px; position: sticky; bottom: 0; }
 .end.pulse { box-shadow: 0 0 0 3px rgba(224, 162, 58, 0.35); }
 #log { list-style: none; padding: 0; margin: 8px 0 0; max-height: 88px; overflow: auto; }

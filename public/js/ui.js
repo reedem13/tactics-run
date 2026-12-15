@@ -76,8 +76,11 @@ export function createUi(handlers) {
   $('btn-end').addEventListener('click', () => handlers.end());
   $('btn-undo').addEventListener('click', () => handlers.undo());
   $('btn-rotate').addEventListener('click', () => handlers.rotate());
-  $('btn-zin').addEventListener('click', () => handlers.zoom(0.9));
-  $('btn-zout').addEventListener('click', () => handlers.zoom(1.1));
+  $('btn-zin').addEventListener('click', () => handlers.zoom(0.75));
+  $('btn-zout').addEventListener('click', () => handlers.zoom(1 / 0.75));
+  $('btn-tilt-down').addEventListener('click', () => handlers.tilt(-0.12));
+  $('btn-tilt-up').addEventListener('click', () => handlers.tilt(0.12));
+  $('btn-view-reset').addEventListener('click', () => handlers.resetView());
   for (const id of ['btn-help', 'map-help', 'btn-battle-help']) {
     $(id).addEventListener('click', () => $('help').classList.remove('hidden'));
   }

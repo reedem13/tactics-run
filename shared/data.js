@@ -19,6 +19,8 @@ export const HOW_TO = [
   'Actions land as you take them. Set a status, then let your ally detonate it before the enemy phase.',
   'The notch on a unit is the direction it is facing. Backstabs and flanks hit harder.',
   'A downed ally can be Revived from an adjacent tile. If everyone is down, the run is over.',
+  'Camera on a computer: mouse wheel zooms toward the cursor, right-drag or WASD / arrows pan, Shift-drag turns and tilts, Q and R rotate, PageUp / PageDown tilt, Home resets.',
+  'Camera on a phone: drag empty ground to pan, pinch to zoom, drag two fingers up or down to tilt. Taps still select and move. The buttons under the abilities zoom, tilt and reset too.',
 ];
 
 export const STATUSES = {

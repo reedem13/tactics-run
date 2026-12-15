@@ -58,6 +58,8 @@ const ui = createUi({
   undo() { net.send({ type: 'undo' }); armed = null; refresh(); },
   rotate() { scene.rotate(); },
   zoom(factor) { scene.zoomBy(factor); },
+  tilt(radians) { scene.tiltBy(radians); },
+  resetView() { scene.resetView(); },
   ability(id) {
     armed = armed === id ? null : id;
     refresh();
@@ -296,8 +298,14 @@ function tapAt(x, y) {
   tapAt.last = now;
   const me = myUnit();
   const tiles = legalTiles(me, state?.battle);
-  const snapped = scene.closest(x, y, tiles, 56);
   const hit = scene.pick(x, y);
+  // Zoomed in, tiles are big enough to hit exactly, and the finger-snap below
+  // (tuned for small tiles at the default zoom) would pick the wrong neighbour.
+  if (scene.view.zoom < 0.75) {
+    onPick(hit);
+    return;
+  }
+  const snapped = scene.closest(x, y, tiles, 56);
   if (snapped) {
     const anchor = me ? scene.anchorOf(me.id) : null;
     const feet = anchor ? scene.project(anchor, 0.15) : null;
@@ -316,35 +324,128 @@ function tapAt(x, y) {
 tapAt.last = 0;
 
 const TAP_SLOP = 32;
-let pointer = null;
+const PAN_START = { touch: 12, pen: 12, mouse: 6 };
 const board = document.getElementById('stage');
+const touches = new Map(); // pointerId -> { x, y } for every pointer that is down
+let pointer = null; // the single pointer that may become a tap, a pan or an orbit
+let gesture = null; // two-finger pinch / tilt state
+let lastPointerAt = 0;
+
+function onUi(event) {
+  return !!event.target.closest('#battle-dock, #battle-top, button, input, a');
+}
+
+function inBattle() {
+  return state?.phase === 'battle' && !!state.battle;
+}
+
+board.addEventListener('contextmenu', (event) => event.preventDefault());
+for (const name of ['gesturestart', 'gesturechange']) {
+  board.addEventListener(name, (event) => event.preventDefault());
+}
 
 board.addEventListener('pointerdown', (event) => {
-  if (event.target.closest('#battle-dock, #battle-top, button, input, a')) return;
+  if (onUi(event)) return;
+  lastPointerAt = performance.now();
   if (event.pointerType === 'touch') event.preventDefault();
   try { board.setPointerCapture(event.pointerId); } catch { /* already gone, or a synthetic tap */ }
-  pointer = { x: event.clientX, y: event.clientY, id: event.pointerId };
+  touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (touches.size >= 2) {
+    // A second finger turns this into a pinch / tilt, and cancels any tap.
+    pointer = null;
+    const [a, b] = [...touches.values()];
+    gesture = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+    return;
+  }
+  let kind = 'tap';
+  if (event.pointerType === 'mouse') {
+    if (event.button === 1 || event.button === 2) kind = 'pan';
+    else if (event.button === 0 && event.shiftKey) kind = 'orbit';
+  }
+  pointer = {
+    id: event.pointerId,
+    type: event.pointerType || 'mouse',
+    x: event.clientX,
+    y: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    kind,
+    moved: kind !== 'tap',
+  };
 }, { passive: false });
 
-function finishPointer(event) {
+board.addEventListener('pointermove', (event) => {
+  const seen = touches.get(event.pointerId);
+  if (!seen) return;
+  lastPointerAt = performance.now();
+  seen.x = event.clientX;
+  seen.y = event.clientY;
+  if (!inBattle()) return;
+  if (gesture && touches.size >= 2) {
+    const [a, b] = [...touches.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const midX = (a.x + b.x) / 2;
+    const midY = (a.y + b.y) / 2;
+    scene.zoomAt(gesture.dist / dist, midX, midY);
+    // Two fingers dragged up lower the camera, down raise it.
+    scene.tiltBy((midY - gesture.midY) * 0.006);
+    gesture = { dist, midX, midY };
+    return;
+  }
   if (!pointer || pointer.id !== event.pointerId) return;
+  const total = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y);
+  if (!pointer.moved) {
+    if (total < (PAN_START[pointer.type] ?? 12)) return;
+    pointer.moved = true;
+    pointer.kind = 'pan';
+    pointer.lastX = pointer.x;
+    pointer.lastY = pointer.y;
+  }
+  const dx = event.clientX - pointer.lastX;
+  const dy = event.clientY - pointer.lastY;
+  pointer.lastX = event.clientX;
+  pointer.lastY = event.clientY;
+  if (pointer.kind === 'orbit') {
+    scene.rotateBy(-dx * 0.008);
+    scene.tiltBy(dy * 0.005);
+  } else {
+    scene.panBy(dx, dy);
+  }
+});
+
+function finishPointer(event) {
+  lastPointerAt = performance.now();
+  touches.delete(event.pointerId);
+  if (touches.size < 2) gesture = null;
+  if (!pointer || pointer.id !== event.pointerId) return;
+  const tap = pointer.kind === 'tap' && !pointer.moved && event.type === 'pointerup' && (event.button || 0) === 0;
   const dx = (event.clientX || pointer.x) - pointer.x;
   const dy = (event.clientY || pointer.y) - pointer.y;
   const x = pointer.x;
   const y = pointer.y;
   pointer = null;
-  if (dx * dx + dy * dy > TAP_SLOP * TAP_SLOP) return;
+  if (!tap || dx * dx + dy * dy > TAP_SLOP * TAP_SLOP) return;
   tapAt(x, y);
 }
 
 board.addEventListener('pointerup', finishPointer);
 board.addEventListener('pointercancel', finishPointer);
 board.addEventListener('touchend', (event) => {
-  if (pointer) return;
+  // Fallback for browsers that skip pointer events; ignore it whenever pointer events are flowing.
+  if (performance.now() - lastPointerAt < 1500) return;
   const touch = event.changedTouches && event.changedTouches[0];
   if (!touch) return;
   tapAt(touch.clientX, touch.clientY);
 }, { passive: true });
+
+board.addEventListener('wheel', (event) => {
+  if (onUi(event) || !inBattle()) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+  const amount = Math.max(-240, Math.min(240, event.deltaY * unit));
+  scene.zoomAt(Math.exp(amount * 0.0022), event.clientX, event.clientY);
+}, { passive: false });
+
 canvas.addEventListener('pointermove', (event) => {
   if (state?.phase !== 'battle' || !armed) return;
   const hit = scene.pick(event.clientX, event.clientY);
@@ -360,6 +461,58 @@ canvas.addEventListener('pointermove', (event) => {
   });
 });
 
+// Camera keys: WASD / arrows pan (held), Q / R rotate, PageUp / PageDown tilt,
+// + / - zoom, Home or 0 resets the view.
+const PAN_KEYS = {
+  w: [0, 1], arrowup: [0, 1],
+  s: [0, -1], arrowdown: [0, -1],
+  a: [-1, 0], arrowleft: [-1, 0],
+  d: [1, 0], arrowright: [1, 0],
+};
+const heldPan = new Set();
+let panLoop = 0;
+let panLast = 0;
+
+function panFrame(now) {
+  if (!heldPan.size || !inBattle()) {
+    panLoop = 0;
+    return;
+  }
+  const dt = Math.min(0.05, (now - panLast) / 1000);
+  panLast = now;
+  let x = 0;
+  let y = 0;
+  for (const key of heldPan) {
+    x += PAN_KEYS[key][0];
+    y += PAN_KEYS[key][1];
+  }
+  if (x || y) scene.panView(x * dt * 0.7, y * dt * 0.7);
+  panLoop = requestAnimationFrame(panFrame);
+}
+
+function handleCameraKey(event) {
+  const key = event.key.toLowerCase();
+  if (PAN_KEYS[key]) {
+    event.preventDefault();
+    heldPan.add(key);
+    if (!panLoop) {
+      panLast = performance.now();
+      panLoop = requestAnimationFrame(panFrame);
+    }
+    return true;
+  }
+  if (key === 'q') { scene.rotate(-1); return true; }
+  if (key === 'pageup') { event.preventDefault(); scene.tiltBy(0.09); return true; }
+  if (key === 'pagedown') { event.preventDefault(); scene.tiltBy(-0.09); return true; }
+  if (key === '+' || key === '=') { scene.zoomBy(0.85); return true; }
+  if (key === '-' || key === '_') { scene.zoomBy(1 / 0.85); return true; }
+  if (key === 'home' || key === '0') { scene.resetView(); return true; }
+  return false;
+}
+
+window.addEventListener('keyup', (event) => heldPan.delete(event.key.toLowerCase()));
+window.addEventListener('blur', () => heldPan.clear());
+
 window.addEventListener('keydown', (event) => {
   if (event.target.matches('input, textarea')) return;
   const me = myUnit();
@@ -374,6 +527,8 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (!state || state.phase !== 'battle') return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (handleCameraKey(event)) return;
   if (event.key === 'e' || event.key === 'E' || event.key === 'Enter') {
     event.preventDefault();
     net.send({ type: 'end' });
@@ -448,6 +603,7 @@ window.TACTICS = {
     return { x: rect.left + pos.x, y: rect.top + pos.y };
   },
   snapshot: () => ({ state, you, armed }),
+  camera: scene,
 };
 refresh();
 updateMarkers();
