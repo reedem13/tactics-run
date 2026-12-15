@@ -20,6 +20,10 @@ export const UNIT_VISUALS = {
     group: 'units/rogue',
     label: 'RG',
     color: '#2f9d6a',
+    // Paul's Blockbench mesh (BASED2). Loaded by scene.js; the capsule parts
+    // below stay as the fallback if the .glb cannot load. The model faces +Z
+    // with its feet at y = 0 and is scaled to 'height' world units.
+    model: { url: '/models/rogue.glb', height: 1.0 },
     parts: [
       { shape: 'capsule', color: '#2f9d6a', args: [0.18, 0.52, 4, 8], y: 0.56 },
       { shape: 'box', color: '#123c2c', args: [0.28, 0.08, 0.16], y: 0.72, z: 0.12 },

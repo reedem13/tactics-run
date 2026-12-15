@@ -1,16 +1,70 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OVERLAY_VISUALS, TILE_VISUALS, UNIT_VISUALS, tileTopY } from './visuals.js';
 
 const FACE_YAW = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
 
 function disposeObject(obj) {
   obj.traverse?.((child) => {
-    if (child.geometry) child.geometry.dispose();
+    // Model templates are shared between every unit of a class: never dispose them.
+    if (child.geometry && !child.geometry.userData.shared) child.geometry.dispose();
     if (child.material) {
-      if (Array.isArray(child.material)) child.material.forEach((mat) => mat.dispose());
-      else child.material.dispose();
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const mat of mats) if (!mat.userData.shared) mat.dispose();
     }
   });
+}
+
+// One loaded template per model url, cloned for each unit. A failed load
+// resolves to null so callers keep the placeholder shapes.
+const modelCache = new Map();
+
+function loadModel(spec) {
+  if (modelCache.has(spec.url)) return modelCache.get(spec.url);
+  const promise = new Promise((resolve) => {
+    new GLTFLoader().load(
+      spec.url,
+      (gltf) => {
+        try {
+          const root = gltf.scene;
+          root.traverse((child) => {
+            if (!child.isMesh) return;
+            const old = child.material;
+            // Same lit look as the placeholders, but keep the texture and its
+            // nearest-neighbour sampling untouched.
+            const mat = new THREE.MeshLambertMaterial({
+              map: old.map || null,
+              alphaTest: old.alphaTest || 0.04,
+              side: THREE.DoubleSide,
+            });
+            mat.userData.shared = true;
+            child.geometry.userData.shared = true;
+            child.material = mat;
+          });
+          // Feet on y = 0, uniformly scaled to the requested height. X/Z stay as authored.
+          const box = new THREE.Box3().setFromObject(root);
+          const size = box.getSize(new THREE.Vector3());
+          const k = size.y > 0 ? spec.height / size.y : 1;
+          const wrap = new THREE.Group();
+          wrap.name = 'model';
+          root.scale.multiplyScalar(k);
+          root.position.y -= box.min.y * k;
+          wrap.add(root);
+          resolve(wrap);
+        } catch (err) {
+          console.warn('model setup failed', spec.url, err);
+          resolve(null);
+        }
+      },
+      undefined,
+      (err) => {
+        console.warn('model failed to load, using placeholder', spec.url, err);
+        resolve(null);
+      },
+    );
+  });
+  modelCache.set(spec.url, promise);
+  return promise;
 }
 
 export function createScene(canvas) {
@@ -108,6 +162,7 @@ export function createScene(canvas) {
     for (const group of [tilesGroup, unitsGroup]) {
       for (const child of [...group.children]) {
         group.remove(child);
+        child.userData.disposed = true;
         disposeObject(child);
       }
     }
@@ -151,6 +206,16 @@ export function createScene(canvas) {
     for (const part of spec.parts) visual.add(partMesh(part));
     anchor.add(visual);
     anchor.userData.visual = visual;
+    if (spec.model) {
+      loadModel(spec.model).then((template) => {
+        if (!template || anchor.userData.disposed) return;
+        for (const part of [...visual.children]) {
+          visual.remove(part);
+          disposeObject(part);
+        }
+        visual.add(template.clone(true));
+      });
+    }
     const notch = new THREE.Mesh(
       new THREE.BoxGeometry(0.1, 0.08, 0.2),
       new THREE.MeshLambertMaterial({ color: 0xf4ecdf }),
@@ -317,6 +382,7 @@ export function createScene(canvas) {
     for (const [id, anchor] of unitMeshes) {
       if (seen.has(id)) continue;
       unitsGroup.remove(anchor);
+      anchor.userData.disposed = true;
       disposeObject(anchor);
       unitMeshes.delete(id);
     }
